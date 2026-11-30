@@ -50,6 +50,57 @@ for _p in _candidate_paths:
 
 
 # ---------------------------------------------------------------------------
+# Internal validation inspection helper
+# ---------------------------------------------------------------------------
+
+_REQUIRED_PROVENANCE_FIELDS = (
+    "source_system",
+    "underlying_dataset",
+    "retrieval_method",
+    "transformation",
+)
+
+
+def _extract_candidate_validation_errors(rec: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """
+    Determine validation status and exact missing-field errors for a staged record.
+
+    Preserves explicit `receiver_validation` if present; otherwise inspects
+    `receiver_candidate` directly so missing `source_url`, `provenance` fields,
+    and `adverse_event` are surfaced accurately without fabricating data.
+    """
+    rv = rec.get("receiver_validation")
+    if isinstance(rv, dict):
+        if rv.get("valid") is True:
+            return True, []
+        return False, rv.get("errors") or ["Unknown validation failure"]
+
+    candidate = rec.get("receiver_candidate") if isinstance(rec.get("receiver_candidate"), dict) else rec
+    errors: List[str] = []
+
+    source_url = candidate.get("source_url")
+    if not isinstance(source_url, str) or not source_url.strip():
+        errors.append("Missing or empty required field: source_url")
+
+    provenance = candidate.get("provenance")
+    if not isinstance(provenance, dict):
+        errors.append("Missing or invalid required field: provenance")
+    else:
+        for field_name in _REQUIRED_PROVENANCE_FIELDS:
+            val = provenance.get(field_name)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"Missing or empty provenance field: {field_name}")
+
+    adverse_event = candidate.get("adverse_event")
+    if adverse_event is None or (isinstance(adverse_event, str) and not adverse_event.strip()):
+        errors.append("Missing required field: adverse_event")
+
+    if not errors:
+        return True, []
+    return False, errors
+
+
+# ---------------------------------------------------------------------------
 # Public interface
 # ---------------------------------------------------------------------------
 
@@ -104,18 +155,13 @@ def get_staged_records() -> Dict[str, Any]:
     for rec in records:
         if not isinstance(rec, dict):
             continue
-        # Classify based on the receiver validation status embedded by Shravani's adapter
-        rv = rec.get("receiver_validation", {})
-        if isinstance(rv, dict) and rv.get("valid") is True:
+        is_valid, validation_errors = _extract_candidate_validation_errors(rec)
+        if is_valid:
             valid_records.append(rec)
         else:
             invalid_records.append({
                 "record": rec,
-                "validation_errors": (
-                    rv.get("errors", ["Unknown validation failure"])
-                    if isinstance(rv, dict)
-                    else ["No receiver_validation field"]
-                ),
+                "validation_errors": validation_errors,
                 "human_review_required": True,
                 "disposition": "PRESERVED_FOR_REVIEW",
             })
@@ -188,9 +234,10 @@ def build_contract_from_drug_safety_record(
     if not provenance.get("source_system"):
         provenance["source_system"] = "DrugSafetyStaging"
 
-    rv = staged_item.get("receiver_validation", {}) if isinstance(staged_item, dict) else {}
-    is_valid = bool(rv.get("valid", False))
-    qc_errors = rv.get("errors", []) if not is_valid else []
+    is_valid, validation_errors = _extract_candidate_validation_errors(
+        staged_item if isinstance(staged_item, dict) else {}
+    )
+    qc_errors = validation_errors if not is_valid else []
 
     contract = from_evidence_record(
         {

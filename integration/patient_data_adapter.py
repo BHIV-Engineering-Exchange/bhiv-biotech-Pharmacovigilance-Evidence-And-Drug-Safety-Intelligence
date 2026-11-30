@@ -39,6 +39,8 @@ from integration.qc_adapter import (
 # Salt for deterministic pseudonymization without exposing patient MRN/PII
 _PSEUDONYMIZATION_SALT = "BHIV_PATIENT_SAFETY_2026"
 
+DISALLOWED_PII_KEYS = {"ssn", "social_security_number", "passport", "credit_card", "full_name"}
+
 
 def sanitize_patient_identifier(raw_id: Optional[str]) -> str:
     """
@@ -68,8 +70,7 @@ def validate_patient_intake_payload(payload: Any) -> Tuple[bool, List[str]]:
         errors.append("Missing required field: drug_name")
 
     # Reject direct obvious PII keys
-    disallowed_pii_keys = {"ssn", "social_security_number", "passport", "credit_card", "full_name"}
-    found_pii = [k for k in payload.keys() if k.lower() in disallowed_pii_keys]
+    found_pii = [k for k in payload.keys() if k.lower() in DISALLOWED_PII_KEYS]
     if found_pii:
         errors.append(f"Direct PII fields are strictly forbidden: {found_pii}")
 
@@ -177,8 +178,12 @@ def process_patient_intake(
                 "human_review_status": contract.human_review_status,
             }
             # Append audit trail via evidence_store
-            added_count = add_evidence_with_audit([stored_record])
-            stored = added_count > 0
+            audit_result = add_evidence_with_audit([stored_record])
+            if not isinstance(audit_result, dict):
+                raise TypeError(
+                    f"Expected dict from add_evidence_with_audit, got {type(audit_result).__name__}"
+                )
+            stored = audit_result.get("added", 0) > 0
         except Exception as exc:
             log_event("PATIENT_INTAKE_STORAGE_ERROR", error=str(exc))
             stored = False
