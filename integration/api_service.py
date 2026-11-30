@@ -43,13 +43,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 if TYPE_CHECKING:
     from fastapi import FastAPI, HTTPException, status
     from fastapi.responses import JSONResponse
-    from pydantic import BaseModel, Field, field_validator
+    from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
     FASTAPI_AVAILABLE = True
 else:
     try:
         from fastapi import FastAPI, HTTPException, status
         from fastapi.responses import JSONResponse
-        from pydantic import BaseModel, Field, field_validator
+        from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
         FASTAPI_AVAILABLE = True
     except ImportError:
         FASTAPI_AVAILABLE = False
@@ -62,9 +62,13 @@ else:
             def __init__(self, status_code=500, detail=None): pass
         class BaseModel:  # type: ignore
             def __init__(self, *a, **kw): pass
+        def ConfigDict(*a, **kw):  # type: ignore
+            return {}
         def Field(*a, **kw):  # type: ignore
             return None
         def field_validator(*a, **kw):  # type: ignore
+            return lambda f: f
+        def model_validator(*a, **kw):  # type: ignore
             return lambda f: f
         class JSONResponse:  # type: ignore
             def __init__(self, *a, **kw): pass
@@ -95,6 +99,7 @@ from integration.drug_discovery_adapter import (
     validate_candidate_through_qc,
 )
 from integration.patient_data_adapter import (
+    DISALLOWED_PII_KEYS,
     get_patient_data_status,
     process_patient_intake,
     sanitize_patient_identifier,
@@ -189,6 +194,8 @@ class EvidenceGetResponse(BaseModel):
 
 
 class PatientIntakeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     report_id: str = Field(..., min_length=1, description="Unique clinical report ID")
     drug_name: str = Field(..., min_length=1, description="Administered drug name")
     patient_id: Optional[str] = Field(default=None, description="Patient MRN or ID (pseudonymized on ingest)")
@@ -196,6 +203,15 @@ class PatientIntakeRequest(BaseModel):
     reporter_role: Optional[str] = Field(default="HEALTHCARE_PROFESSIONAL", description="Clinical reporter role")
     data_origin: Optional[str] = Field(default="REAL_WORLD", description="REAL_WORLD | SYNTHETIC | TEST")
     store_evidence: Optional[bool] = Field(default=True, description="Whether to persist in evidence store")
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_forbidden_pii(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            found_pii = [k for k in data.keys() if str(k).lower() in DISALLOWED_PII_KEYS]
+            if found_pii:
+                raise ValueError(f"Direct PII fields are strictly forbidden: {found_pii}")
+        return data
 
 
 class PatientIntakeResponse(BaseModel):
