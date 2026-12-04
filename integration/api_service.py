@@ -41,15 +41,19 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
-    from fastapi import FastAPI, HTTPException, status
+    from fastapi import FastAPI, HTTPException, Request, status
+    from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
     from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+    from pydantic_core import PydanticCustomError
     FASTAPI_AVAILABLE = True
 else:
     try:
-        from fastapi import FastAPI, HTTPException, status
+        from fastapi import FastAPI, HTTPException, Request, status
+        from fastapi.exceptions import RequestValidationError
         from fastapi.responses import JSONResponse
         from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+        from pydantic_core import PydanticCustomError
         FASTAPI_AVAILABLE = True
     except ImportError:
         FASTAPI_AVAILABLE = False
@@ -58,6 +62,15 @@ else:
             def __init__(self, *a, **kw): pass
             def get(self, *a, **kw): return lambda f: f
             def post(self, *a, **kw): return lambda f: f
+            def exception_handler(self, *a, **kw): return lambda f: f
+        class Request:  # type: ignore
+            pass
+        class RequestValidationError(Exception):  # type: ignore
+            def errors(self): return []
+        class PydanticCustomError(ValueError):  # type: ignore
+            def __init__(self, error_type: str, message_template: str, context: Any = None):
+                super().__init__(message_template)
+                self.type = error_type
         class HTTPException(Exception):  # type: ignore
             def __init__(self, status_code=500, detail=None): pass
         class BaseModel:  # type: ignore
@@ -120,6 +133,39 @@ app = FastAPI(
 )
 
 SERVICE_START_TIME = datetime.now(timezone.utc).isoformat()
+
+
+FORBIDDEN_PII_ERROR_TYPE = "forbidden_pii"
+
+if FASTAPI_AVAILABLE:
+    _PROTOCOL_LOC_CATEGORIES = frozenset({"body", "query", "path", "header", "cookie"})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        """Return 422 validation errors with allowlisted types and first-segment protocol loc only."""
+        sanitized_errors = []
+        for err in exc.errors():
+            raw_type = err.get("type")
+            if raw_type == FORBIDDEN_PII_ERROR_TYPE:
+                safe_type = FORBIDDEN_PII_ERROR_TYPE
+                safe_msg = "Direct PII fields are strictly forbidden"
+            else:
+                safe_type = "validation_error"
+                safe_msg = "Request validation failed"
+
+            raw_loc = err.get("loc")
+            first_seg = raw_loc[0] if isinstance(raw_loc, (list, tuple)) and len(raw_loc) > 0 else None
+            if isinstance(first_seg, str) and first_seg in _PROTOCOL_LOC_CATEGORIES:
+                sanitized_loc = [first_seg]
+            else:
+                sanitized_loc = ["request"]
+
+            sanitized_errors.append({
+                "type": safe_type,
+                "loc": sanitized_loc,
+                "msg": safe_msg,
+            })
+        return JSONResponse(status_code=422, content={"detail": sanitized_errors})
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +256,10 @@ class PatientIntakeRequest(BaseModel):
         if isinstance(data, dict):
             found_pii = [k for k in data.keys() if str(k).lower() in DISALLOWED_PII_KEYS]
             if found_pii:
-                raise ValueError(f"Direct PII fields are strictly forbidden: {found_pii}")
+                raise PydanticCustomError(
+                    FORBIDDEN_PII_ERROR_TYPE,
+                    "Direct PII fields are strictly forbidden",
+                )
         return data
 
 
