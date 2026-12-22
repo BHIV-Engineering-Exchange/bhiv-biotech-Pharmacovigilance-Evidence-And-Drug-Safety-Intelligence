@@ -245,8 +245,13 @@ class TestPatientDataComponent:
         assert valid is False
         assert any("Direct PII fields are strictly forbidden" in e for e in errors)
 
-    def test_process_patient_intake_end_to_end(self):
+    def test_process_patient_intake_end_to_end(self, tmp_path, monkeypatch):
         """Patient observation intake creates contract, runs QC, and persists with audit."""
+        import src.evidence_store as src_evidence_store
+
+        isolated_store = tmp_path / "evidence_output.json"
+        monkeypatch.setattr(src_evidence_store, "EVIDENCE_FILE", str(isolated_store))
+
         payload = {
             "report_id": "PT-RPT-001",
             "drug_name": "Lisinopril",
@@ -260,6 +265,8 @@ class TestPatientDataComponent:
         assert res["report_id"] == "PT-RPT-001"
         assert res["pseudonymized_patient_id"].startswith("PT-")
         assert res["qc_status"] == "PASS"
+        assert res["stored"] is True
+        assert isolated_store.exists()
         assert res["human_review_required"] is True
         assert res["contract"]["adverse_event"] == "Persistent Dry Cough"
 
