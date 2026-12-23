@@ -2,15 +2,14 @@
 BHIV BiotechSystem — Drug Safety Integration Adapter (Shravani boundary)
 Hariom Upadhyay | Backend Architecture & Integration | EOD 20 November 2026
 
-Provides a safe read-only adapter for Shravani's drug safety import pipeline
-(repo: bhiv-biotech-Pharmacovigilance-Evidence-And-Drug-Safety-Intelligence,
- branch: drug-safety-evidence-integration, PR #1 — NOT merged into main).
+Provides a safe read-only adapter for Shravani's drug safety import pipeline.
+The staging deliverables are present in the Pharmacovigilance main branch under
+integration_work/ following the merge of Shravani's PR #1.
 
 DOCUMENTED BLOCKER:
-  All 10 staged producer records currently fail receiver validation because
-  source_url and required provenance fields are missing from the input data.
-  Shravani's PR is not merged. This adapter reads the staged output from that
-  branch and surfaces the validation status accurately.
+  All 10 staged producer records fail receiver validation because source_url
+  and required provenance fields are missing. This adapter surfaces the exact
+  canonical validation issues and preserves the records for human review.
 
 This adapter:
   - Reads Shravani's staged_receiver_records.json when the branch is locally present.
@@ -18,7 +17,7 @@ This adapter:
   - Does NOT resolve the provenance blocker — it documents it.
   - Preserves invalid records as-is for human review.
 
-STATUS: IMPLEMENTED / UNTESTED — dependent on Shravani PR #1 merge.
+STATUS: REVIEWER SUMMARY IMPLEMENTATION — verify against the integration baseline.
 """
 
 from __future__ import annotations
@@ -53,51 +52,70 @@ for _p in _candidate_paths:
 # Internal validation inspection helper
 # ---------------------------------------------------------------------------
 
-_REQUIRED_PROVENANCE_FIELDS = (
-    "source_system",
-    "underlying_dataset",
-    "retrieval_method",
-    "transformation",
-)
-
-
 def _extract_candidate_validation_errors(rec: Dict[str, Any]) -> Tuple[bool, List[str]]:
     """
     Determine validation status and exact missing-field errors for a staged record.
 
-    Preserves explicit `receiver_validation` if present; otherwise inspects
-    `receiver_candidate` directly so missing `source_url`, `provenance` fields,
-    and `adverse_event` are surfaced accurately without fabricating data.
+    Uses the backend's canonical ``src.evidence_schema.validate_evidence``
+    implementation. In that schema, ``adverse_event`` is optional; source_url
+    and the four provenance fields are required. Missing values are reported
+    without inventing replacements.
     """
-    rv = rec.get("receiver_validation")
-    if isinstance(rv, dict):
-        if rv.get("valid") is True:
-            return True, []
-        return False, rv.get("errors") or ["Unknown validation failure"]
-
     candidate = rec.get("receiver_candidate") if isinstance(rec.get("receiver_candidate"), dict) else rec
-    errors: List[str] = []
+    if not isinstance(candidate, dict):
+        return False, ["Invalid staged record: receiver candidate must be an object"]
 
-    source_url = candidate.get("source_url")
-    if not isinstance(source_url, str) or not source_url.strip():
-        errors.append("Missing or empty required field: source_url")
+    from src.evidence_schema import EvidenceRecord, validate_evidence
 
-    provenance = candidate.get("provenance")
-    if not isinstance(provenance, dict):
-        errors.append("Missing or invalid required field: provenance")
-    else:
-        for field_name in _REQUIRED_PROVENANCE_FIELDS:
-            val = provenance.get(field_name)
-            if not isinstance(val, str) or not val.strip():
-                errors.append(f"Missing or empty provenance field: {field_name}")
+    record_fields = set(EvidenceRecord.__dataclass_fields__)
+    payload = {key: value for key, value in candidate.items() if key in record_fields}
+    payload.setdefault("adverse_event", None)
+    try:
+        evidence_record = EvidenceRecord(**payload)
+    except TypeError as exc:
+        return False, [f"Invalid or missing EvidenceRecord field: {exc}"]
+
+    return validate_evidence(evidence_record)
+
+
+def _is_sample_producer_record(record: Dict[str, Any]) -> bool:
+    """Return True when original producer metadata marks the record as SAMPLE."""
+    producer_record = record.get("original_producer_record") if isinstance(record, dict) else None
+    producer_provenance = (
+        producer_record.get("evidence_provenance")
+        if isinstance(producer_record, dict) else None
+    )
+    return (
+        isinstance(producer_provenance, dict)
+        and producer_provenance.get("source_version") == "existing_test1_csv"
+    )
+
+
+def _build_reviewer_summary(record: Dict[str, Any], validation_errors: List[str]) -> Dict[str, Any]:
+    """Summarize a failed record without inferring events or authenticating sources."""
+    candidate = record.get("receiver_candidate")
+    if not isinstance(candidate, dict):
+        candidate = record
+
+    is_sample = _is_sample_producer_record(record)
 
     adverse_event = candidate.get("adverse_event")
-    if adverse_event is None or (isinstance(adverse_event, str) and not adverse_event.strip()):
-        errors.append("Missing required field: adverse_event")
+    if isinstance(adverse_event, str) and adverse_event.strip():
+        event_summary = f"Adverse event recorded in the receiver fields: {adverse_event.strip()}."
+    else:
+        event_summary = "No adverse event was explicitly recorded in the receiver fields."
 
-    if not errors:
-        return True, []
-    return False, errors
+    issues = "; ".join(str(error) for error in validation_errors)
+    return {
+        "schema_version": "1.0.0",
+        "method": "rule_based",
+        "source_record_id": candidate.get("source_record_id"),
+        "data_origin": "SAMPLE" if is_sample else "UNKNOWN",
+        "summary": (
+            f"{event_summary} Human review is required because receiver validation failed. "
+            f"Reported issues: {issues}."
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -122,13 +140,10 @@ def get_staged_records() -> Dict[str, Any]:
             "failed_validation_count": 0,
             "failed_validation_records": [],
             "blocker": (
-                "Shravani's integration_work/ files are not present in this working tree. "
-                "They exist on branch drug-safety-evidence-integration (PR #1) which is "
-                "not merged into main. "
-                "KNOWN BLOCKER: All 10 staged producer records fail receiver validation "
-                "because source_url and required provenance fields are missing. "
-                "NEXT ACTION: Shravani to fix provenance fields; Hariom to re-run "
-                "adapter tests after PR merge."
+                "Shravani's integration_work/ staging files are not present in this working tree. "
+                "PR #1 is merged, but the staged inputs are not available at the expected paths. "
+                "KNOWN BLOCKER: The 10-record staging package previously lacked source_url "
+                "and required provenance fields. No values are fabricated by this adapter."
             ),
             "dependency_pr": (
                 "https://github.com/BHIV-Engineering-Exchange/"
@@ -164,6 +179,7 @@ def get_staged_records() -> Dict[str, Any]:
                 "validation_errors": validation_errors,
                 "human_review_required": True,
                 "disposition": "PRESERVED_FOR_REVIEW",
+                "reviewer_summary": _build_reviewer_summary(rec, validation_errors),
             })
 
     return {
@@ -190,7 +206,7 @@ def get_drug_safety_status() -> Dict[str, Any]:
             "https://github.com/BHIV-Engineering-Exchange/"
             "bhiv-biotech-Pharmacovigilance-Evidence-And-Drug-Safety-Intelligence"
         ),
-        "dependency_branch": "drug-safety-evidence-integration",
+        "dependency_branch": "main (integration_work staging deliverables)",
         "dependency_pr": (
             "https://github.com/BHIV-Engineering-Exchange/"
             "bhiv-biotech-Pharmacovigilance-Evidence-And-Drug-Safety-Intelligence/pull/1"
@@ -199,9 +215,8 @@ def get_drug_safety_status() -> Dict[str, Any]:
         "record_count": len(staged.get("records", [])) + staged.get("failed_validation_count", 0),
         "failed_validation_count": staged.get("failed_validation_count", 0),
         "blocker": staged.get("blocker") or (
-            "Shravani PR #1 not merged. 10/10 producer records fail receiver validation "
-            "due to missing source_url and provenance fields. "
-            "NEXT ACTION: Shravani to fix input data and re-run adapter tests."
+            "Staging records are available. Confirm source_url and required provenance "
+            "fields before treating any record as valid or importing it permanently."
         ),
     }
 
@@ -211,56 +226,54 @@ def build_contract_from_drug_safety_record(
 ) -> Any:
     """
     Wrap a staged Drug Safety record into a SharedEvidenceContract.
-    Preserves all provenance and failure details without fabricating missing data.
+    Missing source and provenance values remain missing; no placeholders are added.
     """
-    from integration.shared_evidence_contract import (
-        SharedEvidenceContract,
-        from_evidence_record,
-    )
+    from copy import deepcopy
+    from integration.shared_evidence_contract import SharedEvidenceContract
 
-    candidate = staged_item.get("receiver_candidate") if isinstance(staged_item, dict) and "receiver_candidate" in staged_item else staged_item
+    candidate = (
+        staged_item.get("receiver_candidate")
+        if isinstance(staged_item, dict) and isinstance(staged_item.get("receiver_candidate"), dict)
+        else staged_item
+    )
     if not isinstance(candidate, dict):
         raise TypeError("staged_item must be a dictionary or contain 'receiver_candidate'")
 
-    evidence_id = str(candidate.get("evidence_id") or "EV-UNKNOWN")
-    source_record_id = str(candidate.get("source_record_id") or evidence_id)
-    drug_name = str(candidate.get("drug_name") or "UNKNOWN_DRUG")
-    source_url = str(candidate.get("source_url") or "")
+    is_valid, validation_errors = _extract_candidate_validation_errors(staged_item)
+    provenance = candidate.get("provenance")
+    if not isinstance(provenance, dict):
+        provenance = {}
+    else:
+        provenance = deepcopy(provenance)
 
-    provenance = candidate.get("provenance") if isinstance(candidate.get("provenance"), dict) else {
-        "source_system": candidate.get("source") or "DrugSafetyStaging",
-        "underlying_dataset": "staged_receiver_records.json",
-    }
-    if not provenance.get("source_system"):
-        provenance["source_system"] = "DrugSafetyStaging"
+    is_sample = _is_sample_producer_record(staged_item)
+    data_origin = "SAMPLE" if is_sample else (candidate.get("data_origin") or "")
 
-    is_valid, validation_errors = _extract_candidate_validation_errors(
-        staged_item if isinstance(staged_item, dict) else {}
-    )
-    qc_errors = validation_errors if not is_valid else []
-
-    contract = from_evidence_record(
-        {
-            "evidence_id": evidence_id,
-            "source_record_id": source_record_id,
-            "source": candidate.get("source", "DrugSafetyStaging"),
-            "source_url": source_url,
-            "drug_name": drug_name,
-            "evidence_type": "Drug safety biosimilarity record",
-            "retrieved_at": candidate.get("retrieved_at", "2026-11-25T10:00:00+00:00"),
-            "schema_version": candidate.get("schema_version", "1.1"),
-            "provenance": provenance,
-            "data_origin": candidate.get("data_origin", "REAL_WORLD"),
-            "adverse_event": candidate.get("adverse_event"),
-        },
+    contract = SharedEvidenceContract(
+        evidence_id=candidate.get("evidence_id") or "",
+        source_record_id=candidate.get("source_record_id") or "",
+        source=candidate.get("source") or "",
+        source_url=candidate.get("source_url") or "",
+        drug_name=candidate.get("drug_name") or "",
+        drug_identifier=candidate.get("drug_identifier"),
+        evidence_type=candidate.get("evidence_type") or "",
+        event_date=candidate.get("event_date"),
+        retrieved_at=candidate.get("retrieved_at") or "",
+        schema_version=candidate.get("schema_version") or "",
+        provenance=provenance,
+        data_origin=data_origin,
         validation_status="VALID" if is_valid else "INVALID",
         duplicate_status="UNKNOWN",
         conflict_status="UNKNOWN",
         human_review_status="PENDING",
-        producer_record=staged_item,
-        producer_validation_status="FAILED" if not is_valid else "PASSED",
-        qc_errors=qc_errors if qc_errors else None,
-        notes="Staged Drug Safety record from Shravani branch. Preserved for review.",
+        adverse_event=candidate.get("adverse_event"),
+        producer_record=deepcopy(staged_item),
+        producer_validation_status="PASSED" if is_valid else "FAILED",
+        qc_errors=validation_errors or None,
+        entity_resolution_status=candidate.get("entity_resolution_status"),
+        canonical_entity_name=candidate.get("canonical_entity_name"),
+        association_type=candidate.get("association_type"),
+        notes="Staged Drug Safety record preserved for review; missing provenance is not inferred.",
     )
     return contract
 
@@ -276,5 +289,6 @@ def validate_drug_safety_through_qc(staged_item: Dict[str, Any]) -> Dict[str, An
 
     contract = build_contract_from_drug_safety_record(staged_item)
     qc_record = build_qc_record_from_contract(contract.to_dict())
+    if _is_sample_producer_record(staged_item) or str(contract.data_origin).upper() == "SAMPLE":
+        qc_record["synthetic_data_declaration"] = "SAMPLE / SYNTHETIC / FOR SOFTWARE TESTING"
     return validate_qc_record(qc_record)
-
