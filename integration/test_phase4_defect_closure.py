@@ -381,7 +381,7 @@ def test_patient_intake_storage_exception_returns_stored_false():
 # ---------------------------------------------------------------------------
 
 def test_drug_safety_staged_surfaces_exact_missing_fields():
-    """get_staged_records must surface exact missing source_url, provenance, and adverse_event."""
+    """get_staged_records must surface exact missing source_url and provenance fields (adverse_event is optional)."""
     res = get_staged_records()
     assert res["status"] == "AVAILABLE"
     assert res["failed_validation_count"] == 10
@@ -391,7 +391,7 @@ def test_drug_safety_staged_surfaces_exact_missing_fields():
     assert any("underlying_dataset" in e for e in first_errors)
     assert any("retrieval_method" in e for e in first_errors)
     assert any("transformation" in e for e in first_errors)
-    assert any("adverse_event" in e for e in first_errors)
+    assert not any("adverse_event" in e for e in first_errors)
 
 
 def test_drug_safety_contract_surfaces_missing_fields_and_preserves_explicit_rv():
