@@ -69,6 +69,7 @@ def _extract_candidate_validation_errors(rec: Dict[str, Any]) -> Tuple[bool, Lis
 
     record_fields = set(EvidenceRecord.__dataclass_fields__)
     payload = {key: value for key, value in candidate.items() if key in record_fields}
+    payload.setdefault("adverse_event", None)
     try:
         evidence_record = EvidenceRecord(**payload)
     except TypeError as exc:
@@ -77,21 +78,26 @@ def _extract_candidate_validation_errors(rec: Dict[str, Any]) -> Tuple[bool, Lis
     return validate_evidence(evidence_record)
 
 
+def _is_sample_producer_record(record: Dict[str, Any]) -> bool:
+    """Return True when original producer metadata marks the record as SAMPLE."""
+    producer_record = record.get("original_producer_record") if isinstance(record, dict) else None
+    producer_provenance = (
+        producer_record.get("evidence_provenance")
+        if isinstance(producer_record, dict) else None
+    )
+    return (
+        isinstance(producer_provenance, dict)
+        and producer_provenance.get("source_version") == "existing_test1_csv"
+    )
+
+
 def _build_reviewer_summary(record: Dict[str, Any], validation_errors: List[str]) -> Dict[str, Any]:
     """Summarize a failed record without inferring events or authenticating sources."""
     candidate = record.get("receiver_candidate")
     if not isinstance(candidate, dict):
         candidate = record
 
-    producer_record = record.get("original_producer_record")
-    producer_provenance = (
-        producer_record.get("evidence_provenance")
-        if isinstance(producer_record, dict) else None
-    )
-    is_sample = (
-        isinstance(producer_provenance, dict)
-        and producer_provenance.get("source_version") == "existing_test1_csv"
-    )
+    is_sample = _is_sample_producer_record(record)
 
     adverse_event = candidate.get("adverse_event")
     if isinstance(adverse_event, str) and adverse_event.strip():
@@ -240,6 +246,9 @@ def build_contract_from_drug_safety_record(
     else:
         provenance = deepcopy(provenance)
 
+    is_sample = _is_sample_producer_record(staged_item)
+    data_origin = "SAMPLE" if is_sample else (candidate.get("data_origin") or "")
+
     contract = SharedEvidenceContract(
         evidence_id=candidate.get("evidence_id") or "",
         source_record_id=candidate.get("source_record_id") or "",
@@ -252,7 +261,7 @@ def build_contract_from_drug_safety_record(
         retrieved_at=candidate.get("retrieved_at") or "",
         schema_version=candidate.get("schema_version") or "",
         provenance=provenance,
-        data_origin=candidate.get("data_origin") or "",
+        data_origin=data_origin,
         validation_status="VALID" if is_valid else "INVALID",
         duplicate_status="UNKNOWN",
         conflict_status="UNKNOWN",
@@ -280,4 +289,6 @@ def validate_drug_safety_through_qc(staged_item: Dict[str, Any]) -> Dict[str, An
 
     contract = build_contract_from_drug_safety_record(staged_item)
     qc_record = build_qc_record_from_contract(contract.to_dict())
+    if _is_sample_producer_record(staged_item) or str(contract.data_origin).upper() == "SAMPLE":
+        qc_record["synthetic_data_declaration"] = "SAMPLE / SYNTHETIC / FOR SOFTWARE TESTING"
     return validate_qc_record(qc_record)
