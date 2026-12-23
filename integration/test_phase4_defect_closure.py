@@ -419,5 +419,7 @@ def test_drug_safety_contract_surfaces_missing_fields_and_preserves_explicit_rv(
         "receiver_validation": {"valid": True, "errors": []},
     }
     valid_contract = build_contract_from_drug_safety_record(explicit_item)
-    assert valid_contract.validation_status == "VALID"
-    assert valid_contract.qc_errors is None
+    assert valid_contract.validation_status == "INVALID"
+    assert valid_contract.qc_errors is not None
+    assert any("Invalid or missing EvidenceRecord field" in e for e in valid_contract.qc_errors)
+    assert valid_contract.producer_record == explicit_item

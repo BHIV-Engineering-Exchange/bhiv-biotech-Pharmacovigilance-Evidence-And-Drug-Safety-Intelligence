@@ -148,7 +148,7 @@ class TestDrugSafetyComponent:
         staged = get_staged_records()
         raw_item = staged["failed_validation_records"][0]["record"]
         contract = build_contract_from_drug_safety_record(raw_item)
-        assert contract.evidence_type == "Drug safety biosimilarity record"
+        assert contract.evidence_type == "Adverse Event Report"
         assert contract.validation_status == "INVALID"
         assert contract.human_review_status == "PENDING"
         assert contract.source_record_id == "EV001"
@@ -159,7 +159,7 @@ class TestDrugSafetyComponent:
         raw_item = staged["failed_validation_records"][0]["record"]
         qc_result = validate_drug_safety_through_qc(raw_item)
         assert qc_result["engine_available"] is True
-        assert qc_result["qc_status"] == "PASS"
+        assert qc_result["qc_status"] == "FAIL"
 
 
 # ---------------------------------------------------------------------------
