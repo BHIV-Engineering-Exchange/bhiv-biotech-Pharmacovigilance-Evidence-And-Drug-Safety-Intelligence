@@ -29,7 +29,7 @@ Known QC engine interface (from code inspection of PR #1):
       synthetic_data_declaration (enum), reviewer_status (enum),
       evidence_quality (enum), final_review_status (enum)
 
-STATUS: IMPLEMENTED / UNTESTED — QC engine package not merged/installed in this environment.
+STATUS: IMPLEMENTED — QC engine PR #1 merged; pinned in pyproject.toml / requirements.txt.
 """
 
 from __future__ import annotations
@@ -262,10 +262,8 @@ def validate_qc_record(record: Dict[str, Any]) -> Dict[str, Any]:
             "blocker": (
                 f"QC Engine (Shyamal) is not installed in this environment. "
                 f"Import error: {_qc_engine_import_error}. "
-                f"Required: pip install -e bhiv-biotech-symmetrical-octo-invention "
-                f"with branch feature/runtime-json-schema-validation checked out. "
-                f"Dependent PR: https://github.com/BHIV-Engineering-Exchange/"
-                f"bhiv-biotech-symmetrical-octo-invention/pull/1 (not merged)."
+                f"Required: pip install -r requirements.txt (installs pinned qc-engine from "
+                f"bhiv-biotech-symmetrical-octo-invention main, PR #1 merged)."
             ),
             "raw_result": None,
         }
@@ -527,8 +525,8 @@ def get_qc_engine_status() -> Dict[str, Any]:
         ),
         "status": "IMPLEMENTED / UNTESTED" if not QC_ENGINE_AVAILABLE else "VERIFIED",
         "blocker": (
-            "QC engine PR not merged; not installed as package. "
-            "NEXT ACTION: Shyamal to publish package or merge PR. "
-            "Hariom to run integration tests once available."
+            "QC engine package not installed in this environment. "
+            "NEXT ACTION: Install dependencies via pip install -r requirements.txt or pip install .[test] "
+            "and re-run integration tests."
         ) if not QC_ENGINE_AVAILABLE else None,
     }
