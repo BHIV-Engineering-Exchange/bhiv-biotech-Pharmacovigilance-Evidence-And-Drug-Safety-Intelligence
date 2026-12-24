@@ -226,10 +226,13 @@ def map_final_review_status(
 
 def map_synthetic_declaration(data_origin: Optional[str], evidence_id: str = "") -> str:
     """Map data_origin and evidence_id to QC schema synthetic_data_declaration enum."""
-    orig = (data_origin or "").upper()
+    orig = (data_origin or "").strip().upper()
     if orig in ("SYNTHETIC", "TEST", "BENCHMARK") or evidence_id.startswith("SYNTH"):
         return "SAMPLE / SYNTHETIC / FOR SOFTWARE TESTING"
-    return "REAL / SOURCE-VERIFIED"
+    if orig == "REAL_WORLD":
+        return "REAL / SOURCE-VERIFIED"
+    # Never default missing, UNKNOWN, or unsupported origins to source-verified.
+    return ""
 
 
 # ---------------------------------------------------------------------------

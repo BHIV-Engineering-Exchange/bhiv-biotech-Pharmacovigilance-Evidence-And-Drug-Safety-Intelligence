@@ -293,7 +293,7 @@ def from_evidence_record(
         retrieved_at=record_dict.get("retrieved_at", ""),
         schema_version=record_dict.get("schema_version", ""),
         provenance=record_dict.get("provenance") or {"source_system": ""},
-        data_origin=record_dict.get("data_origin", "REAL_WORLD"),
+        data_origin=record_dict.get("data_origin") or "UNKNOWN",
         adverse_event=record_dict.get("adverse_event"),
         validation_status=validation_status,
         duplicate_status=duplicate_status,
