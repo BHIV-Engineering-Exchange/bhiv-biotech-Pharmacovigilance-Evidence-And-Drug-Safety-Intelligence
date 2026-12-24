@@ -17,6 +17,7 @@ import copy
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -170,7 +171,7 @@ def _is_valid_source_url(value: Any) -> bool:
     if parts.scheme.lower() not in ("http", "https"):
         return False
 
-    host = (parts.hostname or "").rstrip(".").lower()
+    host = (parts.hostname or "").removesuffix(".").lower()
     if not host:
         return False
 
@@ -179,14 +180,19 @@ def _is_valid_source_url(value: Any) -> bool:
 
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified or ip.is_reserved:
-            return False
+        return ip.is_global and not (ip.is_multicast or ip.is_reserved or getattr(ip, "is_site_local", False))
     except ValueError:
-        # Non-IP hostname: require at least one dot for a routable domain name.
-        if "." not in host:
+        try:
+            domain = host.encode("idna").decode("ascii")
+        except UnicodeError:
             return False
-
-    return True
+        labels = domain.split(".")
+        return (
+            len(domain) <= 253
+            and len(labels) >= 2
+            and not labels[-1].isdigit()
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+        )
 
 
 def inspect_candidate_record(record: Dict[str, Any]) -> Dict[str, Any]:
