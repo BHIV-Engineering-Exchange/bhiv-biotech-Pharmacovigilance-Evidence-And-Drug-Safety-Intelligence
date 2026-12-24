@@ -10,6 +10,12 @@ readme = "FINAL_DELIVERABLE_REPORT.md"
 requires-python = ">=3.10"
 dependencies = [
     "requests>=2.31.0",
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.29.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.0.0",
+    "jsonschema>=4.23.0",
+    "qc-engine @ git+https://github.com/BHIV-Engineering-Exchange/bhiv-biotech-symmetrical-octo-invention.git@ee652c1a6ef033ac30a3500e1552a01a3b7bdfc6",
 ]
 
 [project.optional-dependencies]

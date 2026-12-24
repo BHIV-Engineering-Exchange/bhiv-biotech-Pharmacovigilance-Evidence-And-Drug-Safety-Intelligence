@@ -1,7 +1,7 @@
 """Small source-linked research workflow for the existing pharmacovigilance pipeline."""
 
 import copy
-from typing import Callable, Dict, Any
+from typing import Callable, Dict, Any, Optional
 
 from src.openfda_connector import search_drug
 from src.normalize_evidence import normalize_record
@@ -28,7 +28,7 @@ def validate_research_report(report: Any) -> Dict[str, Any]:
 def run_research_workflow(
     report: Any,
     limit: int = 5,
-    retriever: Callable = search_drug,
+    retriever: Optional[Callable] = None,
 ) -> Dict[str, Any]:
     """
     Retrieve and normalize source-linked evidence for human review.
@@ -59,7 +59,8 @@ def run_research_workflow(
         }
 
     drug_name = report["drug_name"].strip()
-    result = retriever(drug_name, limit=limit)
+    active_retriever = search_drug if retriever is None else retriever
+    result = active_retriever(drug_name, limit=limit)
 
     normalized_input = {
         "report_id": report["report_id"].strip(),
