@@ -311,6 +311,7 @@ class TestDrugDiscoveryComponent:
     @pytest.mark.parametrize("valid_url", [
         "https://pubchem.ncbi.nlm.nih.gov/compound/135398739",
         "http://clinicaltrials.gov/study/NCT00000001",
+        "https://münchen.de/research",
     ])
     def test_valid_external_source_urls_accepted(self, valid_url):
         candidate = {
@@ -354,6 +355,13 @@ class TestDrugDiscoveryComponent:
         "https://service.internal/record",
         "https://example.invalid/fixture",
         "https://example.com/record",
+        "https://example\u3002com/record",
+        "https://example\uff0ecom/record",
+        "https://example\uff61com/record",
+        "https://sub\u3002example\u3002org/a/b",
+        "https://api\uff0ebhiv\uff0elocal/drug",
+        "https://foo\uff61example\uff61invalid/path",
+        "https://public.example.edu\u3002\u3002/path",
         "https://sub.example.org/record",
         "https://fixture.test/record",
     ])
