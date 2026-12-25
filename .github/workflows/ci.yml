@@ -9,8 +9,20 @@ on:
 jobs:
   python-tests:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bhiv-biotech-Pharmacovigilance-Evidence-And-Drug-Safety-Intelligence
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Pharmacovigilance repository
+        uses: actions/checkout@v4
+        with:
+          path: bhiv-biotech-Pharmacovigilance-Evidence-And-Drug-Safety-Intelligence
+      - name: Checkout pinned Drug Discovery dataset repository
+        uses: actions/checkout@v4
+        with:
+          repository: BHIV-Engineering-Exchange/bhiv-biotech-drug-discovery
+          ref: ac8eea4400436008014761f0fbb4d9c487bcfab8
+          path: bhiv-biotech-drug-discovery
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

@@ -491,6 +491,18 @@ def validate_qc_schema_direct(
 
 def get_qc_schema_definition() -> Optional[Dict[str, Any]]:
     """Locate and load the canonical QC JSON schema v1.0.0."""
+    # Prefer the bundled schema resource from the installed qc_engine package.
+    try:
+        from importlib import resources
+
+        schema_resource = resources.files("qc_engine").joinpath(
+            "schemas", "evidence_qc_schema_v1.0.0.json"
+        )
+        if schema_resource.is_file():
+            return json.loads(schema_resource.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+
     candidate_paths = [
         Path(__file__).resolve().parent.parent / "schemas" / "evidence_qc_schema_v1.0.0.json",
         Path("C:/Users/Microsoft/.gemini/antigravity/scratch/bhiv-qc-fresh/schemas/evidence_qc_schema_v1.0.0.json"),
