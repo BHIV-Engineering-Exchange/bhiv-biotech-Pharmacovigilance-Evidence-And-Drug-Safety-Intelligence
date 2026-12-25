@@ -149,6 +149,13 @@ _PLACEHOLDER_SUFFIXES = (
 )
 
 
+_IDNA_DOT_TRANSLATION = str.maketrans({
+    "\u3002": ".",  # IDEOGRAPHIC FULL STOP (。)
+    "\uff0e": ".",  # FULLWIDTH FULL STOP (．)
+    "\uff61": ".",  # HALFWIDTH IDEOGRAPHIC FULL STOP (｡)
+})
+
+
 def _has_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -171,11 +178,10 @@ def _is_valid_source_url(value: Any) -> bool:
     if parts.scheme.lower() not in ("http", "https"):
         return False
 
-    host = (parts.hostname or "").removesuffix(".").lower()
+    raw_host = parts.hostname or ""
+    # Normalize IDNA-equivalent Unicode full stops before stripping/checking placeholders.
+    host = raw_host.translate(_IDNA_DOT_TRANSLATION).removesuffix(".").lower()
     if not host:
-        return False
-
-    if host in _PLACEHOLDER_HOSTS or host.endswith(_PLACEHOLDER_SUFFIXES):
         return False
 
     try:
@@ -183,9 +189,14 @@ def _is_valid_source_url(value: Any) -> bool:
         return ip.is_global and not (ip.is_multicast or ip.is_reserved or getattr(ip, "is_site_local", False))
     except ValueError:
         try:
-            domain = host.encode("idna").decode("ascii")
+            domain = host.encode("idna").decode("ascii").lower()
         except UnicodeError:
             return False
+
+        # Apply placeholder checks to the normalized lowercase ASCII hostname.
+        if domain in _PLACEHOLDER_HOSTS or domain.endswith(_PLACEHOLDER_SUFFIXES):
+            return False
+
         labels = domain.split(".")
         return (
             len(domain) <= 253
