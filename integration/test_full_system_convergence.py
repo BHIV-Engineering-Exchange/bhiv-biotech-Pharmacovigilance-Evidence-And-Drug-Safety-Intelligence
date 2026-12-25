@@ -48,6 +48,7 @@ from integration.drug_safety_adapter import (
     validate_drug_safety_through_qc,
 )
 from integration.drug_discovery_adapter import (
+    find_candidate_records_file,
     get_drug_discovery_status,
     load_candidate_records,
     inspect_candidate_record,
@@ -167,6 +168,23 @@ class TestDrugSafetyComponent:
 # ---------------------------------------------------------------------------
 
 class TestDrugDiscoveryComponent:
+    def test_candidate_dataset_override_and_portable_fallback(self, tmp_path, monkeypatch):
+        fallback = tmp_path / "candidate_records_with_provenance.json"
+        fallback.write_text("[]", encoding="utf-8")
+        configured = tmp_path / "configured.json"
+        configured.write_text("[]", encoding="utf-8")
+        monkeypatch.setattr("integration.drug_discovery_adapter._CANDIDATE_SEARCH_PATHS", [fallback])
+
+        monkeypatch.setenv("DRUG_DISCOVERY_DATA_PATH", str(configured))
+        assert find_candidate_records_file() == configured
+
+        monkeypatch.setenv("DRUG_DISCOVERY_DATA_PATH", str(tmp_path / "missing.json"))
+        assert find_candidate_records_file() is None
+        assert "DRUG_DISCOVERY_DATA_PATH" in get_drug_discovery_status()["blocker"]
+
+        monkeypatch.delenv("DRUG_DISCOVERY_DATA_PATH")
+        assert find_candidate_records_file() == fallback
+
     def test_drug_discovery_status_and_records_available(self):
         """Candidate records exist and status reports CONNECTED_WITH_LIMITATIONS."""
         status = get_drug_discovery_status()
@@ -187,6 +205,7 @@ class TestDrugDiscoveryComponent:
         assert inspection["score_reproducible"] is False
         assert len(inspection["missing_score_fields"]) == len(REQUIRED_SCORE_FIELDS)
         assert inspection["total_score"] is None
+        assert inspection["score_status"] == "INCOMPLETE"
         assert inspection["human_review_required"] is True
 
     def test_candidate_inspection_with_valid_score_inputs(self):
@@ -213,11 +232,151 @@ class TestDrugDiscoveryComponent:
         assert contract.validation_status == "REVIEW_REQUIRED"
 
     def test_candidate_qc_validation_bridge(self):
-        """Candidate record validates cleanly through Shyamal's Preclinical QC Engine."""
+        """A missing source URL prevents a source-verified QC result."""
         candidates = load_candidate_records()
         qc_result = validate_candidate_through_qc(candidates[0])
         assert qc_result["engine_available"] is True
-        assert qc_result["qc_status"] == "PASS"
+        assert qc_result["qc_status"] == "FAIL"
+        assert "source_url" in qc_result["source_gaps"]
+        assert "retrieved_at" in qc_result["source_gaps"]
+
+    def test_candidate_contract_preserves_supplied_provenance_and_reports_missing_source(self):
+        candidate = {
+            "candidate_id": "TEST-1",
+            "provenance": {"source_system": "fixture", "retrieval_method": " ", "transformation": 1},
+        }
+        original = copy.deepcopy(candidate)
+        contract = build_contract_from_candidate(candidate)
+
+        assert candidate == original
+        assert contract.provenance == original["provenance"]
+        assert contract.source_url == ""
+        assert contract.retrieved_at == ""
+        assert contract.validation_status == "REVIEW_REQUIRED"
+        assert inspect_candidate_record(candidate)["source_gaps"] == [
+            "source_url", "retrieved_at", "provenance.underlying_dataset",
+            "provenance.retrieval_method", "provenance.transformation",
+        ]
+
+    @pytest.mark.parametrize("origin", [{}, {"data_origin": "unrecognized"}])
+    def test_candidate_with_unverified_origin_cannot_be_source_verified(self, origin):
+        candidate = {
+            "candidate_id": "TEST-2",
+            "source_url": "https://pubchem.ncbi.nlm.nih.gov/compound/135398739",
+            "retrieved_at": "2026-12-24T00:00:00Z",
+            "provenance": dict.fromkeys(
+                ("source_system", "underlying_dataset", "retrieval_method", "transformation"),
+                "fixture",
+            ),
+            "score": {"score_inputs": dict.fromkeys(REQUIRED_SCORE_FIELDS, 1)},
+            **origin,
+        }
+        assert inspect_candidate_record(candidate)["source_gaps"] == []
+        contract = build_contract_from_candidate(candidate)
+        assert contract.data_origin == "UNKNOWN"
+        assert contract.validation_status == "REVIEW_REQUIRED"
+        qc_result = validate_candidate_through_qc(candidate)
+        assert qc_result["qc_status"] == "FAIL"
+        assert any("synthetic_data_declaration" in error for error in qc_result["qc_errors"])
+
+    @pytest.mark.parametrize("bad_origin", [None, "", "UNKNOWN", "UNSUPPORTED"])
+    def test_map_synthetic_declaration_rejects_unverified_origins(self, bad_origin):
+        from integration.qc_adapter import map_synthetic_declaration
+        from integration.shared_evidence_contract import from_evidence_record
+
+        assert map_synthetic_declaration(bad_origin, "EV-DISC-1") == ""
+        assert map_synthetic_declaration("REAL_WORLD", "EV-DISC-1") == "REAL / SOURCE-VERIFIED"
+        assert map_synthetic_declaration("SYNTHETIC", "EV-DISC-1") == "SAMPLE / SYNTHETIC / FOR SOFTWARE TESTING"
+
+        rec = {
+            "evidence_id": "EV-DISC-1",
+            "source_record_id": "C-001",
+            "source": "DrugDiscovery",
+            "source_url": "https://example.org/record",
+            "drug_name": "Rifampicin",
+            "evidence_type": "Drug discovery candidate record",
+            "retrieved_at": "2026-12-24T00:00:00Z",
+            "schema_version": "1.0.0",
+            "provenance": {"source_system": "DrugDiscovery"},
+        }
+        if bad_origin is not None:
+            rec["data_origin"] = bad_origin
+        contract = from_evidence_record(rec)
+        expected_origin = bad_origin if bad_origin else "UNKNOWN"
+        assert contract.data_origin == expected_origin
+        is_valid, errors = contract.validate()
+        assert is_valid is False
+        assert any("data_origin" in err for err in errors)
+
+    @pytest.mark.parametrize("valid_url", [
+        "https://pubchem.ncbi.nlm.nih.gov/compound/135398739",
+        "http://clinicaltrials.gov/study/NCT00000001",
+    ])
+    def test_valid_external_source_urls_accepted(self, valid_url):
+        candidate = {
+            "candidate_id": "TEST-URL-OK",
+            "data_origin": "REAL_WORLD",
+            "source_url": valid_url,
+            "retrieved_at": "2026-12-24T00:00:00Z",
+            "provenance": dict.fromkeys(
+                ("source_system", "underlying_dataset", "retrieval_method", "transformation"),
+                "verified_source",
+            ),
+            "score": {"score_inputs": dict.fromkeys(REQUIRED_SCORE_FIELDS, 1)},
+        }
+        inspection = inspect_candidate_record(candidate)
+        assert inspection["source_gaps"] == []
+        contract = build_contract_from_candidate(candidate)
+        assert contract.validation_status == "VALID"
+
+    @pytest.mark.parametrize("bad_url", [
+        None,
+        "",
+        "   ",
+        "not-a-url",
+        "https:///missing-host",
+        "https://bad host.org/record",
+        "https://pubchem.ncbi.nlm.nih.gov:badport/x",
+        "file:///etc/passwd",
+        "ftp://ftp.ncbi.nlm.nih.gov/file",
+        "javascript:alert(1)",
+        "http://localhost:8000/candidates",
+        "http://127.0.0.1/candidates",
+        "https://10.0.0.5/candidates",
+        "https://bad..host/path",
+        "https://-invalid.example.edu/path",
+        "https://invalid-.example.edu/path",
+        "https://public.example.edu../path",
+        "https://224.0.0.1/path",
+        "https://100.64.0.1/path",
+        "https://[ff02::1]/path",
+        "https://bhiv.local/drug-discovery/candidates/C-001",
+        "https://service.internal/record",
+        "https://example.invalid/fixture",
+        "https://example.com/record",
+        "https://sub.example.org/record",
+        "https://fixture.test/record",
+    ])
+    def test_invalid_or_placeholder_source_urls_rejected(self, bad_url):
+        candidate = {
+            "candidate_id": "TEST-URL-BAD",
+            "data_origin": "REAL_WORLD",
+            "source_url": bad_url,
+            "retrieved_at": "2026-12-24T00:00:00Z",
+            "provenance": dict.fromkeys(
+                ("source_system", "underlying_dataset", "retrieval_method", "transformation"),
+                "verified_source",
+            ),
+            "score": {"score_inputs": dict.fromkeys(REQUIRED_SCORE_FIELDS, 1)},
+        }
+        inspection = inspect_candidate_record(candidate)
+        assert "source_url" in inspection["source_gaps"]
+        contract = build_contract_from_candidate(candidate)
+        assert contract.validation_status == "REVIEW_REQUIRED"
+        qc_result = validate_candidate_through_qc(candidate)
+        assert qc_result["qc_status"] == "FAIL"
+        assert "source_url" in qc_result["source_gaps"]
+        assert any("synthetic_data_declaration" in err for err in qc_result["qc_errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -333,13 +492,16 @@ class TestExtendedAPIEndpoints:
         assert c1["score_status"] == "INCOMPLETE"
 
     def test_discovery_validate_candidate_endpoint(self, client):
-        """POST /api/v1/discovery/validate-candidate validates candidate through Shyamal's QC Engine."""
+        """POST /api/v1/discovery/validate-candidate rejects incomplete candidate as unverified."""
         candidates = load_candidate_records()
         res = client.post("/api/v1/discovery/validate-candidate", json=candidates[0])
         assert res.status_code == 200
         data = res.json()
-        assert data["qc_status"] == "PASS"
         assert data["engine_available"] is True
+        assert data["qc_status"] == "FAIL"
+        assert "source_url" in data["source_gaps"]
+        assert "retrieved_at" in data["source_gaps"]
+        assert any("synthetic_data_declaration" in err for err in data["qc_errors"])
 
     def test_services_status_includes_all_components(self, client):
         """GET /api/v1/services/status includes all components with accurate diagnostic details."""
